@@ -111,7 +111,7 @@
             },
             "tag": {
               "type": "string",
-              "default": "5.1.0"
+              "default": "5.5.2"
             },
             "pullPolicy": {
               "type": "string",
@@ -210,7 +210,32 @@
           }
         },
         "startupProbe": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "tcpSocket": {
+              "type": "object",
+              "properties": {
+                "port": {
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
+                }
+              }
+            },
+            "initialDelaySeconds": {
+              "type": "integer"
+            },
+            "periodSeconds": {
+              "type": "integer"
+            },
+            "timeoutSeconds": {
+              "type": "integer"
+            },
+            "failureThreshold": {
+              "type": "integer"
+            }
+          }
         },
         "service": {
           "type": "object",
@@ -447,12 +472,26 @@
           },
           "default": []
         },
+        "extraVolumes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "default": []
+        },
+        "extraVolumeMounts": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "default": []
+        },
         "config": {
           "type": "object",
           "properties": {
             "enabled": {
               "type": "boolean",
-              "default": false
+              "default": true
             },
             "name": {
               "type": "string",

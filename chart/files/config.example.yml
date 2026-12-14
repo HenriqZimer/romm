@@ -1,10 +1,16 @@
-# Fully-annotated example config.yml for RomM.
+# Fully-annotated example config.yml for RomM (5.5.2).
 #
 # This file is NOT applied automatically - it's a reference to copy from into
 # `romm.config.data` (values.yaml) when `romm.config.enabled: true`. RomM mounts it at
-# /romm/config/config.yml. The whole file is optional: any section/key you omit falls back
-# to RomM's own default. Don't paste the whole thing blindly - only keep the sections you
-# actually want to override, per the guidance in each section below.
+# /romm/config/config.yml. The whole file is optional (except `filesystem.structure` since
+# 5.3): any section/key you omit falls back to RomM's own default. Don't paste the whole
+# thing blindly - only keep the sections you actually want to override, per the guidance in
+# each section below.
+#
+# Note (RomM 5.5+): config.yml is validated more strictly. A settings block that should
+# hold a mapping/dictionary (such as `emulatorjs.netplay` or `emulatorjs.cache`) fails
+# startup with exit code 3 if given a plain scalar (e.g. `netplay: true`). An empty block
+# (`{}`) still means defaults.
 #
 # Full reference: https://docs.romm.app/latest/reference/configuration-file/
 
@@ -73,12 +79,27 @@ filesystem:
   # cost of losing hash-based matching (Hasheous, some RetroAchievements lookups, exact
   # duplicate detection). Worth enabling on constrained nodes or very large libraries.
   skip_hash_calculation: false
-  # -- Skip reading the platform-native Title ID from ROM binaries (worse matching on
-  # non-hashed platforms when enabled).
+  # -- Skip reading the platform-native Title ID from ROM binaries during scans (worse
+  # matching on non-hashed platforms when enabled). `rom-converto`'s per-file title IDs
+  # follow `converto.scan_metadata` instead.
   skip_title_id_extraction: false
   # -- Rename Switch ROMs on disk so the filename ends in [TITLEID][vVERSION]. Off by
   # default because it rewrites file names.
   embed_switch_title_ids: false
+
+# -- Title sorting behavior (RomM 5.5+).
+sorting:
+  # -- Leading words ignored when sorting titles, so "The Legend of Zelda" files under L.
+  # RomM 5.5 defaults to English ("the", "a", "an") only; non-English libraries should list
+  # their own articles here. Changing this list re-sorts games on the next start, while any
+  # manual sort name set on a game is always kept as typed.
+  articles:
+    - "the"
+    - "a"
+    - "an"
+    # - "der"
+    # - "die"
+    # - "das"
 
 # -- Metadata/artwork retrieval behavior during scans.
 scan:
@@ -86,16 +107,17 @@ scan:
     # -- Provider query order for descriptive metadata (title, description, genres, etc).
     # First provider that returns a match wins for each field. Valid slugs: igdb, moby, ss
     # (ScreenScraper), ra (RetroAchievements), launchbox, gamelist, hasheous, flashpoint,
-    # hltb (HowLongToBeat), tgdb (TheGamesDB), libretro.
-    metadata: ["igdb", "moby", "ss", "ra", "launchbox", "gamelist", "hasheous", "flashpoint", "hltb"]
+    # steam (PC platforms only), hltb (HowLongToBeat), tgdb (TheGamesDB), libretro.
+    metadata: ["igdb", "moby", "ss", "ra", "launchbox", "gamelist", "hasheous", "flashpoint", "steam", "hltb"]
     # -- Provider order for artwork in general (cover/screenshot fall back to this unless
     # overridden individually below).
-    artwork: ["igdb", "moby", "ss"]
+    artwork: ["sgdb", "igdb", "moby", "ss", "ra", "launchbox", "libretro", "gamelist", "hasheous", "flashpoint", "steam", "hltb"]
     # -- Per-field artwork overrides. Omit to inherit from `artwork` above.
     cover: []
     screenshot: []
     manual: []
     # -- Preferred region when a provider has multiple regional variants of the same game.
+    # Quote "no" for Norway so YAML doesn't parse it as boolean false.
     region: ["us", "wor", "ss", "eu", "jp"]
     # -- "prefer_rom_tags" (default): trust region tags already in the ROM filename (e.g.
     # "(Europe)") over the `region` list above. "prefer_config": always use `region` above,
@@ -104,15 +126,20 @@ scan:
     # -- Preferred language, same override semantics as `region`.
     language: ["en", "fr"]
 
-  # -- Which media types to fetch during a scan. Trim this down to save bandwidth/storage if
-  # you don't use e.g. bezels or videos in your frontend.
+  # -- Which media types to fetch during a scan (ScreenScraper / ES-DE gamelist.xml). Trim
+  # this down to save bandwidth/storage if you don't use e.g. bezels or videos.
+  # Full set: box2d, box3d, miximage, miximage_v2, physical, screenshot, title_screen,
+  # fanart, bezel, manual, video, video_normalized, box2d_back, box2d_side, logo, marquee.
   media: ["box2d", "box3d", "screenshot", "manual", "bezel", "video"]
 
   gamelist:
     # -- Export an ES-DE/Batocera-compatible gamelist.xml per platform folder after scanning.
     export: false
+    media:
+      thumbnail: "box2d"
+      image: "screenshot"
   pegasus:
-    # -- Export Pegasus-frontend-compatible metadata.txt per platform folder after scanning.
+    # -- Export Pegasus-frontend-compatible metadata.pegasus.txt per platform folder.
     export: false
 
 # -- In-browser EmulatorJS player tuning (https://docs.romm.app/latest/using/in-browser-play/).
@@ -121,19 +148,33 @@ emulatorjs:
   # -- Log EmulatorJS internals to the browser console - useful when a specific core won't
   # boot, noisy otherwise.
   debug: false
-  # -- Per-ROM browser cache limit in bytes.
-  cache_limit: 268435456 # 256 MiB
+  # -- Browser IndexedDB cache for ROMs, BIOS files and cores (states are stored regardless).
+  cache:
+    enabled: true
+    # -- Files this size or larger (in bytes) are not cached (null = no limit; replaces
+    # deprecated `emulatorjs.cache_limit`).
+    limit: null
   # -- Skip the DOS emulator's autorun.bat prompt on boot.
   disable_batch_bootup: false
   # -- Keep the emulator core running in the background when navigating away, instead of
   # unloading it (faster to resume, uses more browser memory).
   disable_auto_unload: false
+  # -- Upload the save to the server seconds after the game writes it, without Save & Quit.
+  auto_save_sync: true
+  # -- Preselected EmulatorJS core per platform slug, unless overridden on the device.
+  default_cores: {}
+  # nds: "desmume"
+  # nintendo-dsi: "melonds"
   netplay:
     # -- Enable EmulatorJS netplay (WebRTC peer-to-peer).
     enabled: false
     # -- STUN/TURN servers for NAT traversal. Only needed if the default public STUN
     # servers can't establish a connection between your players (e.g. symmetric NAT).
-    servers: []
+    ice_servers: []
+    # - urls: "stun:stun.relay.metered.ca:80"
+    # - urls: "turn:global.relay.metered.ca:80"
+    #   username: "<username>"
+    #   credential: "<password>"
   # -- Per-core settings. Use the special "default" key to apply to all cores, or a core
   # name (e.g. "snes9x") to target one specifically. Users can still override in-game via
   # Menu -> Controls; this only sets the starting point.
@@ -165,11 +206,15 @@ streaming:
     #   host: "https://romm.example.com/streaming"   # or just "/streaming" on RomM's own origin
     #   subfolder: "/streaming"                       # == webstation env.SUBFOLDER (no trailing slash here)
     #   broker_host: "http://webstation.gaming.svc.cluster.local:3000"  # server-to-server, plain HTTP ok
+    #   # broker_secret: ""                           # Overrides STREAMING_BROKER_SECRET env (5.5+)
     #   label: "Emulation station"
     #   platforms:
     #     ps2: { emulator: pcsx2, memory_card_sync: true }
     #     ngc: { emulator: dolphin, memory_card_sync: true }
+    #     wii: { emulator: dolphin, clears_stale_saves: true }  # wipes save tree before restoring
     #     snes: retroarch
+    #     gba: "retroarch:gpsp"                       # RetroArch with a specific libretro core
+    #     n64: { emulator: retroarch, core: parallel_n64, experimental_cores: true }
     #
     # --- Legacy: per-emulator broker mods (deprecated upstream) -----------------------------
     # - host: "https://emulators.example.com"   # (no `protocol` key = deprecated per-emulator mod)
@@ -178,7 +223,7 @@ streaming:
     #   subfolder: "/streaming"                 # Matches the container's SUBFOLDER env
     #   broker_host: "http://emu.gaming.svc.cluster.local:8000" # SERVER-TO-SERVER (RomM backend);
     #                                           # derived from host when omitted, required if host is a path.
-    #   broker_secret: ""                       # Used only when STREAMING_BROKER_SECRET env is unset
+    #   broker_secret: ""                       # Overrides STREAMING_BROKER_SECRET env (5.5+)
     #   library_path: "/romm/library"           # Where the container mounts the RomM library
     #   label: "Emulation station"
     #   platforms:                              # platform slug -> emulator, or an override block
@@ -188,3 +233,29 @@ streaming:
     #       emulator: pcsx2
     #       label: PCSX2
     #       memory_card_sync: true
+
+# -- ROM conversion & metadata extraction via rom-converto (requires ROM_CONVERTO_ENABLED=true
+# for conversions). Since RomM 5.5.0, the image ships the keyless rom-converto build: place
+# console decryption key files in that platform's bios/ folder (e.g. `aes_keys.txt` and
+# `seeddb.bin` under `bios/3ds/`).
+converto:
+  # -- Convert single-file downloads on the fly when requested via ?format=zso,iso.
+  download_conversion_enabled: false
+  # -- Read per-file Title IDs with rom-converto during library scans.
+  scan_metadata: true
+  # -- Hours a converted download stays cached after its last download (minimum 1).
+  cache_ttl_hours: 24
+  # -- Cache size limit in GiB before LRU eviction (0 = unbounded).
+  cache_max_size_gb: 20
+  # -- Platform slug -> target format used by the "Convert library" task (replaces original files).
+  # Supported formats:
+  #   3ds: cci, cia, z3ds
+  #   psp, ps2: chd, cso, iso, zso
+  #   psx, saturn, segacd, dc: chd
+  #   ngc: iso, rvz
+  #   wii: iso, rvz, wbfs
+  #   switch, switch-2: nsp, nsz, xci, xcz
+  #   xbox360: zar
+  platform_formats: {}
+  # psx: "chd"
+  # ngc: "rvz"

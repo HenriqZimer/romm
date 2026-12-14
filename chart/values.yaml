@@ -24,6 +24,9 @@ podLabels: {}
 podSecurityContext: {}
 
 # -- Security context for the container.
+# RomM 5.5.1+ uses s6-overlay: keep allowPrivilegeEscalation: false whenever
+# capabilities.drop: [ALL] is set (dropping all capabilities without no-new-privileges
+# breaks s6-overlay-suexec at boot), and keep shareProcessNamespace disabled so s6 runs as PID 1.
 securityContext:
   allowPrivilegeEscalation: false
   capabilities:
@@ -81,11 +84,11 @@ secrets:
     # external instance via REDIS_PASSWORD). Empty string = no auth, which is what the
     # bundled Valkey deployment runs with unless you set this.
     REDIS_PASSWORD: ""
-    # Emulator streaming (webstation protocol): shared secret RomM sends to the broker, must
-    # equal the BROKER_SECRET of the webstation container (webstation-helm-chart). Leave
-    # commented if you set `broker_secret` per container in config.yml instead - the env var
-    # wins whenever it is set, so the two can't be mixed. Prefer an external Secret
-    # (romm.envFrom) over putting it here.
+    # Emulator streaming (webstation protocol): fallback shared secret RomM sends to the
+    # broker for streaming containers that do NOT set `broker_secret` in config.yml (since
+    # RomM 5.5.0, per-container `broker_secret` overrides this env var). Must equal the
+    # webstation container's BROKER_SECRET (webstation-helm-chart). Prefer an external
+    # Secret (romm.envFrom) over putting it here.
     # STREAMING_BROKER_SECRET: "CHANGEME-same-as-webstation-BROKER_SECRET"
     # API Keys for metadata providers (get them from respective websites)
     # IGDB (https://api.igdb.com/)
@@ -103,7 +106,7 @@ romm:
     # -- Container image repository for RomM.
     repository: docker.io/rommapp/romm
     # -- RomM container image tag.
-    tag: "5.4.0"
+    tag: "5.5.2"
     # -- Image pull policy (Always, IfNotPresent, or Never).
     pullPolicy: IfNotPresent
 
@@ -135,8 +138,16 @@ romm:
     timeoutSeconds: 5
     failureThreshold: 3
 
-  # -- Startup probe configuration. Set to {} to disable.
-  startupProbe: {}
+  # -- Startup probe configuration. Enabled by default with a ~30 min window so Kubernetes
+  # does not restart the pod during long first-start DB migrations (nginx only listens on
+  # port 8080 after migrations finish). Set to null to disable.
+  startupProbe:
+    tcpSocket:
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 180
 
   # -- Service configuration
   service:
@@ -274,6 +285,30 @@ romm:
   #     value: "10.0.0.0/8"
   #   # RomM 5.4+: email notifications stay off until SMTP_HOST and SMTP_FROM are set
   #   # (SMTP_PORT=587, SMTP_USERNAME, SMTP_PASSWORD, SMTP_SECURITY=starttls|tls|none).
+  #   # RomM 5.5+: DEMOZOO_API_ENABLED was removed; set an API key from demozoo.org instead.
+  #   - name: DEMOZOO_API_KEY
+  #     value: "your-demozoo-api-key"
+  #   # RomM 5.5.2+: Steam achievements require both STEAM_API_ENABLED and STEAM_API_KEY.
+  #   - name: STEAM_API_ENABLED
+  #     value: "true"
+  #   - name: STEAM_API_KEY
+  #     value: "your-steam-web-api-key"
+  #   # RomM 5.5+: extra OIDC authorization request params (JSON object).
+  #   - name: OIDC_AUTH_PARAMS
+  #     value: '{"prompt":"select_account"}'
+  #   # RomM 5.5+: Gunicorn defaults dropped to 2 async workers with preload enabled.
+  #   - name: WEB_SERVER_CONCURRENCY
+  #     value: "2"
+  #   - name: WEB_SERVER_PRELOAD
+  #     value: "true"
+  #   # RomM 5.5+: Save sync channel snapshot retention & unpinned branch lifetime.
+  #   - name: SNAPSHOT_RETENTION
+  #     value: "10"
+  #   - name: SNAPSHOT_BRANCH_LIFETIME_DAYS
+  #     value: "30"
+  #   # RomM 5.5+: Enable rom-converto (shipped keyless; put console keys in library/bios/<platform>/).
+  #   - name: ROM_CONVERTO_ENABLED
+  #     value: "false"
   #   # Full list of variables: https://docs.romm.app/latest/reference/environment-variables/
 
   # -- Load environment variables from ConfigMap or Secret.
@@ -284,6 +319,23 @@ romm:
   #   - secretRef:
   #       name: romm-database-credentials
 
+  # -- Extra volumeMounts for the RomM container (e.g. /romm/sync, SSH keys/known_hosts,
+  # custom OIDC CA bundle, custom ROMM_TMP_PATH, or an exec-enabled /run emptyDir when
+  # running with securityContext.readOnlyRootFilesystem: true under s6-overlay).
+  extraVolumeMounts: []
+  #   - name: sync
+  #     mountPath: /romm/sync
+  #   - name: run
+  #     mountPath: /run
+
+  # -- Extra volumes for the RomM pod, paired with romm.extraVolumeMounts.
+  extraVolumes: []
+  #   - name: sync
+  #     persistentVolumeClaim:
+  #       claimName: romm-sync
+  #   - name: run
+  #     emptyDir: {}
+
   # -- RomM Configuration File (config.yml)
   # This ConfigMap creates a config.yml file mounted at /romm/config/config.yml.
   # Since RomM 5.3 the library layout MUST be declared in `filesystem.structure`, otherwise the
@@ -291,9 +343,12 @@ romm:
   # (`roms/{platform}/{game}` + `bios/{platform}`, "structure A"). Using "structure B"
   # (`{platform}/roms/{game}`) or something custom? Change the templates below.
   # Everything else is optional - RomM falls back to its own defaults for anything you don't
-  # set. Full reference: https://docs.romm.app/latest/reference/configuration-file/
-  # A fully-annotated example covering every section (exclude/system/filesystem/scan/
-  # emulatorjs/streaming) ships alongside this chart at files/config.example.yml.
+  # set. Note (RomM 5.5+): `sorting.articles` defaults to English ("the", "a", "an") only,
+  # so non-English libraries should list their articles under `sorting.articles`; `config.yml`
+  # validation is also stricter (a settings block set to a plain scalar fails startup).
+  # Full reference: https://docs.romm.app/latest/reference/configuration-file/
+  # A fully-annotated example covering every section (exclude/system/filesystem/sorting/scan/
+  # emulatorjs/streaming/converto) ships alongside this chart at files/config.example.yml.
   #
   # Set `enabled: false` only if you provide /romm/config/config.yml yourself (e.g. through
   # the config volume) - it still needs `filesystem.structure`.
@@ -381,10 +436,12 @@ mariadb:
     existingClaim: ""
 
 # -- Redis/Valkey configuration.
-# REQUIRED by RomM itself (not optional, despite neither image variant bundling it) - used
-# for session storage, the background task queue (RQ), metadata/heartbeat caching, and
-# socket.io pubsub. See https://docs.romm.app/latest/install/redis-or-valkey/. Without it,
-# scheduled tasks and the filesystem watcher fail (see troubleshooting/kubernetes docs).
+# REQUIRED by RomM itself - used for session storage, the background task queue (RQ),
+# metadata/heartbeat caching, and socket.io pubsub. See
+# https://docs.romm.app/latest/install/redis-or-valkey/. RomM's image includes an internal
+# Valkey that is automatically disabled whenever REDIS_HOST is set; this chart sets
+# REDIS_HOST to either the dedicated bundled Valkey deployment (`redis.enabled: true`) or
+# `redis.externalRedis` for clean persistence and lifecycle separation in Kubernetes.
 redis:
   # -- Enable internal Valkey deployment.
   # Set to true to deploy Valkey as part of this chart (internal, no auth by default).

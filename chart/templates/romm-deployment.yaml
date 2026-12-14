@@ -148,6 +148,9 @@ spec:
               mountPath: /romm/config/config.yml
               subPath: config.yml
             {{- end }}
+            {{- with .Values.romm.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- with .Values.romm.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -209,6 +212,9 @@ spec:
         - name: romm-config-file
           configMap:
             name: {{ .Values.romm.config.name | default "romm-config-file" }}
+        {{- end }}
+        {{- with .Values.romm.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

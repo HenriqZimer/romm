@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-14
+
+### Changed
+- Bump default RomM version to `5.5.2` (`romm.image.tag` and `appVersion`), from `5.4.0` (incorporates `5.4.1`, `5.5.0`, `5.5.1`, and `5.5.2`).
+- `secrets.data.STREAMING_BROKER_SECRET` documentation updated for 5.5.0+ precedence: per-container `broker_secret` in `config.yml` now overrides `STREAMING_BROKER_SECRET` (env var is fallback only).
+- `files/config.example.yml` updated for RomM 5.5.2: added `sorting.articles` and `converto` sections, replaced deprecated `emulatorjs.cache_limit` with `emulatorjs.cache.{enabled,limit}`, added `emulatorjs.auto_save_sync`, `emulatorjs.default_cores`, `emulatorjs.netplay.ice_servers`, added `steam` to `scan.priority.metadata`, updated `scan.priority.artwork`, `scan.media`, `scan.gamelist.media`, documented `clears_stale_saves` / `core` / `experimental_cores` in `streaming.containers`, and noted strict `config.yml` dictionary validation.
+- `README.md` (`chart/README.md` & root `README.md`) updated with 5.5.x Kubernetes operational notes, accurate internal-Valkey behavior (`REDIS_HOST` disables RomM's s6 Valkey service), and the full RomM 5.5.2 Environment Variables Reference.
+
+### Added
+- Enable `romm.startupProbe` by default (TCP check on port 8080 with a ~30-minute window: `failureThreshold: 180`, `periodSeconds: 10`) so Kubernetes does not restart the pod during long first-start database migrations while `s6-overlay` holds nginx startup.
+- Add `romm.extraVolumes` and `romm.extraVolumeMounts` (also wired into `romm-deployment.yaml` and validated by `values.schema.json`) to support mounting `/romm/sync`, SSH keys / `known_hosts`, custom OIDC CA bundles (`OIDC_TLS_CACERTFILE`), custom `ROMM_TMP_PATH`, or an `exec`-enabled `/run` `emptyDir` when running with `readOnlyRootFilesystem: true`.
+
+### Upgrade notes
+- **Migrations**: First start on 5.5.x runs long database migrations on `roms`, `rom_files`, `saves`, `states`, and `screenshots` (save channels/snapshots). Let the startup probe wait and do not restart the pod mid-migration.
+- **`DEMOZOO_API_ENABLED` removed**: Set `DEMOZOO_API_KEY` instead if you use Demozoo.
+- **`config.yml` strict validation**: `emulatorjs.cache_limit` is deprecated in favor of `emulatorjs.cache.limit`. Any settings block expecting a dictionary (e.g. `emulatorjs.netplay`, `emulatorjs.cache`) fails startup with exit code 3 if set to a plain scalar.
+- **Non-English title sorting**: `sorting.articles` defaults to English (`the`, `a`, `an`) only; list your library's articles in `config.yml` under `sorting.articles`.
+- **Keyless `rom-converto`**: Encrypted games (e.g. 3DS) require placing console key files (`aes_keys.txt`, `seeddb.bin`) in `library/bios/<platform>/`.
+- **Tinfoil feeds**: `/api/feeds/tinfoil` now requires RomM authentication unless `DISABLE_DOWNLOAD_ENDPOINT_AUTH=true`.
+- **Push-pull sync**: Mount `/romm/sync` and `known_hosts` via `romm.extraVolumes`; non-22 SSH ports require explicit `[host]:port` entries in `known_hosts`.
+- **`s6-overlay` PID 1 & securityContext**: Do not set `shareProcessNamespace: true`, and keep `allowPrivilegeEscalation: false` paired with `capabilities.drop: [ALL]` (required on 5.5.1+ non-root boots). If enabling `readOnlyRootFilesystem: true`, mount an `emptyDir` at `/run`.
+- **Save conversion**: Run "Recalculate hashes" per platform once after upgrading if downloading saves converted for another emulator.
+
 ## [1.6.1] - 2026-10-19
 
 ### Added

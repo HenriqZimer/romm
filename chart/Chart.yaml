@@ -2,8 +2,8 @@ apiVersion: v2
 name: romm
 description: A Helm chart for RomM - Beautiful, powerful, self-hosted ROM manager
 type: application
-version: 1.6.1
-appVersion: "5.4.0"
+version: 1.7.0
+appVersion: "5.5.2"
 icon: https://raw.githubusercontent.com/rommapp/romm/master/.github/resources/isotipo.png
 keywords:
   - romm
@@ -37,9 +37,19 @@ annotations:
     - name: Documentation
       url: https://github.com/HenriqZimer/romm-helm-chart/blob/main/chart/README.md
   artifacthub.io/changes: |
+    - kind: changed
+      description: "Bump default RomM version to 5.5.2 (romm.image.tag and appVersion), from 5.4.0 (includes 5.5.1's s6-overlay non-root/no-caps boot fix and 5.5.2's Steam achievements and DB migration fixes). Upstream upgrade notes: allow long first-start DB migrations, replace removed DEMOZOO_API_ENABLED with DEMOZOO_API_KEY, move emulatorjs.cache_limit to emulatorjs.cache.limit, keep config.yml settings blocks as dictionaries (strict validation), add RomM credentials to Tinfoil feeds, list non-English articles under sorting.articles, place decryption keys in library/bios/<platform>/ (keyless rom-converto), list [host]:port in known_hosts for non-22 push-pull sync, and keep s6-overlay as PID 1 (mount /run with exec if using readOnlyRootFilesystem)."
     - kind: added
-      description: "Documented RomM's webstation emulator-streaming protocol: config.example.yml gets a ready streaming.containers example (protocol: webstation) pointing at webstation-helm-chart, and STREAMING_BROKER_SECRET is documented in secrets.data (commented; must equal the webstation BROKER_SECRET)."
+      description: "Enable romm.startupProbe by default (TCP check on port 8080, 30-minute window) so Kubernetes does not restart the pod during long first-start database migrations before nginx binds port 8080."
+    - kind: added
+      description: "Add romm.extraVolumes and romm.extraVolumeMounts for mounting /romm/sync, SSH keys / known_hosts, custom OIDC CA bundles (OIDC_TLS_CACERTFILE), custom ROMM_TMP_PATH, or an exec-enabled /run emptyDir when running with readOnlyRootFilesystem: true."
+    - kind: changed
+      description: "Update files/config.example.yml, values.yaml, values.schema.json, and README.md for RomM 5.5.2 (sorting.articles, emulatorjs.cache.{enabled,limit}, emulatorjs.auto_save_sync, emulatorjs.default_cores, emulatorjs.netplay.ice_servers, converto, per-container broker_secret precedence over STREAMING_BROKER_SECRET, and new 5.4.1-5.5.2 environment variables)."
   artifacthub.io/changesHistory: |
+    - version: 1.6.1
+      changes: |
+        - kind: added
+          description: "Documented RomM's webstation emulator-streaming protocol: config.example.yml gets a ready streaming.containers example (protocol: webstation) pointing at webstation-helm-chart, and STREAMING_BROKER_SECRET is documented in secrets.data (commented; must equal the webstation BROKER_SECRET)."
     - version: 1.6.0
       changes: |
         - kind: changed

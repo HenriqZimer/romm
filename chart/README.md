@@ -1,7 +1,7 @@
 # RomM Helm Chart
 
-[![Version: 1.6.1](https://img.shields.io/badge/Version-1.6.1-informational?style=flat-square)](https://github.com/HenriqZimer/romm-helm-chart)
-[![AppVersion: 5.4.0](https://img.shields.io/badge/AppVersion-5.4.0-informational?style=flat-square)](https://romm.app/)
+[![Version: 1.7.0](https://img.shields.io/badge/Version-1.7.0-informational?style=flat-square)](https://github.com/HenriqZimer/romm-helm-chart)
+[![AppVersion: 5.5.2](https://img.shields.io/badge/AppVersion-5.5.2-informational?style=flat-square)](https://romm.app/)
 
 A Helm chart for [RomM](https://romm.app/) - Beautiful, powerful, self-hosted ROM manager.
 
@@ -13,7 +13,7 @@ helm repo add romm-helm-chart https://henriqzimer.github.io/romm-helm-chart/
 helm repo update
 
 # Install RomM
-helm install my-romm romm-helm-chart/romm --version 1.5.5
+helm install my-romm romm-helm-chart/romm --version 1.7.0
 ```
 
 ## Prerequisites
@@ -23,7 +23,9 @@ helm install my-romm romm-helm-chart/romm --version 1.5.5
 - A running MariaDB/MySQL/PostgreSQL database (or use the included MariaDB deployment)
 - A running Redis/Valkey instance (or use the included Valkey deployment) - RomM requires
   this for session storage, the background task queue, metadata caching, and socket.io
-  pubsub; neither the `latest` nor `slim` RomM image bundles it
+  pubsub; this chart sets `REDIS_HOST` so RomM disables its built-in Valkey process and
+  uses the dedicated Valkey pod (or `redis.externalRedis`) for persistence and clean
+  lifecycle separation
 - A default `StorageClass` available in the cluster (persistence is enabled by default), or your own `storageClass`/`existingClaim` values
 - Ingress controller (nginx-ingress recommended)
 - cert-manager (optional, for automatic TLS certificates)
@@ -38,7 +40,7 @@ helm repo add romm-helm-chart https://henriqzimer.github.io/romm-helm-chart/
 helm repo update
 
 # Install RomM
-helm install my-romm romm-helm-chart/romm --version 1.5.5
+helm install my-romm romm-helm-chart/romm --version 1.7.0
 ```
 
 ### From Source
@@ -52,7 +54,7 @@ cd romm-helm-chart
 helm package chart/
 
 # Install from local package
-helm install my-romm ./romm-1.5.5.tgz
+helm install my-romm ./romm-1.7.0.tgz
 ```
 
 ## Configuration
@@ -194,9 +196,12 @@ secrets:
 RomM needs Redis or Valkey for session storage, the background task queue (RQ), metadata
 caching, and socket.io pubsub — see [Redis or Valkey](https://docs.romm.app/latest/install/redis-or-valkey/).
 This is not optional: without it, scheduled tasks (rescans, LaunchBox metadata sync, WebP
-conversion, RetroAchievements sync) and the filesystem watcher silently stop working. Unlike
-the database, neither RomM image variant bundles it, so this chart deploys an unauthenticated
-internal Valkey instance by default (`redis.enabled: true`).
+conversion, RetroAchievements sync) and the filesystem watcher silently stop working.
+Although RomM's container image includes an internal Valkey process supervised by `s6-overlay`,
+it is automatically disabled whenever `REDIS_HOST` is set. This chart always wires `REDIS_HOST`
+to either the dedicated unauthenticated Valkey deployment (`redis.enabled: true`) or your
+external instance (`redis.externalRedis`), keeping cache persistence and pod lifecycles clean
+in Kubernetes.
 
 #### Option 1: Internal Valkey (Development/All-in-One)
 
@@ -350,6 +355,27 @@ calls out several issues that are worth knowing before you deploy:
 - **Firmware/BIOS files**: these live inside the same library volume, under
   `library/bios/<platform>/` (e.g. `library/bios/ps/`) — no separate volume or config is needed,
   see [Firmware Management](https://docs.romm.app/latest/administration/firmware-management/).
+- **Long first-start migrations & `startupProbe`**: since RomM 5.5, `s6-overlay` runs
+  database migrations before starting nginx on port 8080, and major upgrades (5.4 / 5.5) can
+  take many minutes on large libraries. `romm.startupProbe` is enabled by default with a
+  ~30-minute window (`failureThreshold: 180`, `periodSeconds: 10`) so Kubernetes does not
+  kill the pod mid-migration.
+- **`s6-overlay` as PID 1 & `securityContext`**: RomM 5.5+ runs `s6-overlay` as PID 1.
+  Do **not** enable `shareProcessNamespace: true` on the pod, and keep
+  `allowPrivilegeEscalation: false` whenever `capabilities.drop: [ALL]` is set (5.5.1+ boots
+  `s6-overlay` non-root under `no-new-privileges`, while dropping all caps without
+  `allowPrivilegeEscalation: false` breaks `s6-overlay-suexec`). If you set
+  `securityContext.readOnlyRootFilesystem: true`, mount an `emptyDir` at `/run` via
+  `romm.extraVolumes` / `romm.extraVolumeMounts` (Kubernetes `emptyDir` is writable and
+  supports `exec`, which `s6-overlay` requires).
+- **Keyless `rom-converto` (5.5+)**: RomM 5.5+ ships the keyless `rom-converto` binary.
+  If you convert encrypted games (e.g. 3DS), place the console's key files such as
+  `aes_keys.txt` and `seeddb.bin` in `library/bios/<platform>/`.
+- **Tinfoil authentication (5.5+)**: `/api/feeds/tinfoil` now requires RomM user
+  credentials in your Tinfoil shop configuration (unless `DISABLE_DOWNLOAD_ENDPOINT_AUTH=true`).
+- **Push-pull sync & `/romm/sync` (5.5+)**: mount `/romm/sync`, SSH keys, and `known_hosts`
+  using `romm.extraVolumes` / `romm.extraVolumeMounts`. Push-pull sync now requires every
+  target host in `known_hosts`, and non-22 SSH ports require explicit `[host]:port` entries.
 
 ## Environment Variables Reference
 
@@ -362,38 +388,48 @@ one of RomM's ~90 environment variables.
 | Category | Variable | Default | Source |
 |---|---|---|---|
 | Core | `ROMM_BASE_PATH` | `/romm` | `romm.env` |
+| Core | `ROMM_TMP_PATH` | `""` | `romm.env` (mount custom temp volume via `romm.extraVolumes` if needed) |
 | Core | `ROMM_BASE_URL` | `http://0.0.0.0` | **chart** (`romm.baseUrl`) |
 | Core | `ROMM_PORT` | `8080` | fixed (matches `containerPort`, don't override) |
 | Core | `KIOSK_MODE` | `false` | `romm.env` |
+| Core | `TZ` | `Etc/UTC` | `romm.env` |
 | Database | `ROMM_DB_DRIVER` | `mariadb` | **chart** (`romm.dbDriver`) |
 | Database | `DB_HOST` | — | **chart** (`mariadb.enabled`/`mariadb.externalDatabase.host`) |
 | Database | `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWD` | see `values.yaml` | **chart** (`secrets.data`) |
 | Database | `DB_ROOT_PASSWD` (as `MYSQL_ROOT_PASSWORD`) | — | **chart** (`secrets.data`, bundled MariaDB only) |
-| Database | `DB_QUERY_JSON` | — | `romm.env` |
+| Database | `DB_QUERY_JSON`, `DB_POOL_RECYCLE_SECONDS` | `""` / `300` | `romm.env` |
 | Redis | `REDIS_HOST`, `REDIS_PORT` | — | **chart** (`redis.enabled`/`redis.externalRedis`) |
 | Redis | `REDIS_PASSWORD` | — | **chart** (`secrets.data.REDIS_PASSWORD`) |
 | Redis | `REDIS_USERNAME`, `REDIS_DB`, `REDIS_SSL` | `""` / `0` / `false` | **chart** (`redis.externalRedis.*`, external only) |
+| Redis | `REDIS_SAVE_POLICY` | `"3600 1 300 100 60 10000"` | unused by this chart (internal Valkey is disabled because `REDIS_HOST` is always set) |
 | Auth | `ROMM_AUTH_SECRET_KEY` | — (required) | **chart** (`secrets.data`) |
 | Auth | `OAUTH_ACCESS_TOKEN_EXPIRE_SECONDS`, `OAUTH_REFRESH_TOKEN_EXPIRE_SECONDS`, `SESSION_MAX_AGE_SECONDS`, `INVITE_TOKEN_EXPIRY_SECONDS` | `1800`/`604800`/`1209600`/`600` | `romm.env` |
 | Auth | `DISABLE_DOWNLOAD_ENDPOINT_AUTH`, `DISABLE_CSRF_PROTECTION`, `DISABLE_USERPASS_LOGIN`, `DISABLE_SETUP_WIZARD`, `DISABLE_LOGS_VIEWER` | `false` | `romm.env` |
-| Auth | `ROMM_CORS_ALLOWED_ORIGINS` | — (allows all) | `romm.env` |
+| Auth | `ROMM_CORS_ALLOWED_ORIGINS` | `""` (allows none; `"*"` allows any without credentials) | `romm.env` |
 | Auth | `ROMM_SESSION_SECURE_COOKIE` | `false` | `romm.env` (set `true` once behind HTTPS ingress) |
-| OIDC | `OIDC_ENABLED`, `OIDC_AUTOLOGIN`, `OIDC_ALLOW_REGISTRATION`, `OIDC_PROVIDER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`, `OIDC_SERVER_APPLICATION_URL`, `OIDC_SERVER_METADATA_URL`, `OIDC_CLAIM_ROLES`, `OIDC_ROLE_{VIEWER,EDITOR,ADMIN}`, `OIDC_TLS_CACERTFILE`, `OIDC_USERNAME_ATTRIBUTE`, `OIDC_RP_INITIATED_LOGOUT`, `OIDC_END_SESSION_ENDPOINT` | see [OIDC Setup](https://docs.romm.app/latest/administration/oidc/) | `romm.env`/`romm.envFrom` (put `OIDC_CLIENT_SECRET` in a Secret) |
+| Email | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_SECURITY` | `""`/`587`/`""`/`""`/`""`/`starttls` | `romm.env` / `romm.envFrom` (notifications off until `SMTP_HOST` and `SMTP_FROM` are set) |
+| OIDC | `OIDC_ENABLED`, `OIDC_AUTOLOGIN`, `OIDC_ALLOW_REGISTRATION`, `OIDC_PROVIDER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`, `OIDC_SERVER_APPLICATION_URL`, `OIDC_SERVER_METADATA_URL`, `OIDC_CLAIM_ROLES`, `OIDC_ROLE_{VIEWER,EDITOR,ADMIN}`, `OIDC_TLS_CACERTFILE`, `OIDC_USERNAME_ATTRIBUTE`, `OIDC_RP_INITIATED_LOGOUT`, `OIDC_END_SESSION_ENDPOINT`, `OIDC_AUTH_PARAMS` | see [OIDC Setup](https://docs.romm.app/latest/administration/oidc/) | `romm.env`/`romm.envFrom` (put `OIDC_CLIENT_SECRET` in a Secret; mount CA via `romm.extraVolumes`) |
 | Metadata | `IGDB_CLIENT_ID`, `IGDB_CLIENT_SECRET`, `STEAMGRIDDB_API_KEY`, `MOBYGAMES_API_KEY` | — | **chart** (`secrets.data`) |
-| Metadata | `SCREENSCRAPER_USER`, `SCREENSCRAPER_PASSWORD`, `RETROACHIEVEMENTS_API_KEY` | — | `romm.env`/`romm.envFrom` (put in `secrets.data` or your own Secret) |
+| Metadata | `SCREENSCRAPER_USER`, `SCREENSCRAPER_PASSWORD`, `RETROACHIEVEMENTS_API_KEY`, `DEMOZOO_API_KEY`, `STEAM_API_KEY` | — | `romm.env`/`romm.envFrom` (`DEMOZOO_API_KEY` replaces removed `DEMOZOO_API_ENABLED` in 5.5; `STEAM_API_KEY` adds Steam achievements in 5.5.2) |
 | Metadata | `REFRESH_RETROACHIEVEMENTS_CACHE_DAYS` | `30` | `romm.env` |
-| Metadata | `PLAYMATCH_API_ENABLED`, `LAUNCHBOX_API_ENABLED`, `HASHEOUS_API_ENABLED`, `FLASHPOINT_API_ENABLED`, `HLTB_API_ENABLED`, `TGDB_API_ENABLED` | `false` | `romm.env` |
-| Scans & Tasks | `SCAN_TIMEOUT`, `SCAN_WORKERS`, `TASK_TIMEOUT`, `TASK_RESULT_TTL`, `SEVEN_ZIP_TIMEOUT` | `14400`/`1`/`300`/`86400`/`60` | `romm.env` |
+| Metadata | `PLAYMATCH_API_ENABLED`, `PLAYMATCH_API_URL`, `LAUNCHBOX_API_ENABLED`, `HASHEOUS_API_ENABLED`, `HASHEOUS_API_URL`, `FLASHPOINT_API_ENABLED`, `HLTB_API_ENABLED`, `POUET_API_ENABLED`, `CSDB_API_ENABLED`, `STEAM_API_ENABLED`, `TGDB_API_ENABLED` | `false` (URLs see `env.template`) | `romm.env` |
+| Physical Games | `UPC_LOOKUP_ENABLED`, `UPC_LOOKUP_API_KEY`, `UPC_LOOKUP_URL` | `true` / `""` / upcitemdb trial | `romm.env` |
+| Scans & Tasks | `SCAN_TIMEOUT`, `SCAN_WORKERS`, `TASK_TIMEOUT`, `TASK_RESULT_TTL`, `SEVEN_ZIP_TIMEOUT` | `14400`/`4`/`300`/`86400`/`180` | `romm.env` |
+| Scans & Tasks | `ROM_PATCHER_TIMEOUT`, `ROM_PATCHER_MAX_FILE_SIZE_BYTES`, `ROM_PATCHER_MAX_CONCURRENCY` | `120` / `4294967296` / `2` | `romm.env` |
 | Scans & Tasks | `ENABLE_RESCAN_ON_FILESYSTEM_CHANGE`, `RESCAN_ON_FILESYSTEM_CHANGE_DELAY` | `false`/`5` | `romm.env` — **avoid on NFS/network `library` volumes**, see Kubernetes notes above |
 | Scans & Tasks | `ENABLE_SCHEDULED_RESCAN` + `SCHEDULED_RESCAN_CRON` | `false` / `0 3 * * *` | `romm.env` |
-| Scans & Tasks | `ENABLE_SCHEDULED_UPDATE_SWITCH_TITLEDB` / `..._LAUNCHBOX_METADATA` / `..._CONVERT_IMAGES_TO_WEBP` / `..._RETROACHIEVEMENTS_PROGRESS_SYNC` + matching `..._CRON` | `false` / `0 4 * * *` | `romm.env` |
-| Sync | `ENABLE_SYNC_FOLDER_WATCHER`, `SYNC_FOLDER_SCAN_DELAY`, `ENABLE_SYNC_PUSH_PULL`, `SYNC_PUSH_PULL_CRON`, `SYNC_SSH_KEYS_PATH`, `SYNC_SSH_KNOWN_HOSTS_PATH` | see docs | `romm.env`/`romm.extraVolumes` (SSH keys need their own mount - not provided by this chart) |
-| Emulation | `DISABLE_EMULATOR_JS`, `DISABLE_RUFFLE_RS` | `false` | `romm.env` |
-| Streaming | `STREAMING_BROKER_SECRET`, `STREAMING_SAVE_TIMEOUT` | — / `45` | **chart** (`secrets.data`, commented by default; must equal `BROKER_SECRET` of [webstation-helm-chart](https://github.com/HenriqZimer/webstation-helm-chart)) |
+| Scans & Tasks | `ENABLE_SCHEDULED_UPDATE_SWITCH_TITLEDB` / `..._LAUNCHBOX_METADATA` / `..._CONVERT_IMAGES_TO_WEBP` / `..._CLEANUP_ORPHANED_RESOURCES` / `..._RETROACHIEVEMENTS_PROGRESS_SYNC` + matching `..._CRON` | `false` / `0 4 * * *` (`0 5 * * *` orphaned) | `romm.env` |
+| Scans & Tasks | `ENABLE_SCHEDULED_CLEANUP_NETPLAY` / `..._UPLOAD_TMP` / `..._ZIP_CACHE` / `..._SYNC_SESSIONS` / `ENABLE_SCHEDULED_PRUNE_SNAPSHOTS` / `ENABLE_SCHEDULED_BUILD_RECOMMENDATIONS` + matching `..._CRON` | `true` (see `env.template` for crons) | `romm.env` |
+| Audit log | `AUDIT_LOG_RETENTION_DAYS` | `90` | `romm.env` (`0` keeps forever) |
+| Sync | `ENABLE_SYNC_FOLDER_WATCHER`, `SYNC_FOLDER_SCAN_DELAY`, `ENABLE_SYNC_PUSH_PULL`, `SYNC_PUSH_PULL_CRON`, `SYNC_SSH_KEYS_PATH`, `SYNC_SSH_KNOWN_HOSTS_PATH`, `SYNC_RETROARCH_PSP_SERIAL_MAP` | see docs | `romm.env`/`romm.extraVolumes` + `romm.extraVolumeMounts` (mount `/romm/sync` / SSH keys) |
+| Device install | `DEVICE_INSTALL_ENABLED`, `DEVICE_INSTALL_REQUEST_TTL_DAYS`, `DEVICE_INSTALL_EXCLUDED_PLATFORM_SLUGS` | `true`/`2`/`win,win3x,win9x,windows-apps` | `romm.env` |
+| Emulation | `DISABLE_EMULATOR_JS`, `DISABLE_RUFFLE_RS`, `DISABLE_JSDOS`, `DISABLE_PICO8`, `DISABLE_EASYRPG` | `false` | `romm.env` |
+| ROM conversion | `ROM_CONVERTO_ENABLED`, `ROM_CONVERTO_TIMEOUT`, `ROM_CONVERTO_MAX_CONCURRENCY` | `false` / `600` / `2` | `romm.env` |
+| Streaming | `STREAMING_BROKER_SECRET`, `STREAMING_SAVE_TIMEOUT`, `STREAMING_LAUNCH_TIMEOUT`, `STREAMING_STATE_HISTORY_LIMIT` | — / `45` / `600` / `50` | **chart** (`secrets.data`, fallback when `broker_secret` is unset in `config.yml`; must equal `BROKER_SECRET` of [webstation-helm-chart](https://github.com/HenriqZimer/webstation-helm-chart)) / `romm.env` |
 | Integrations | `YOUTUBE_BASE_URL`, `TINFOIL_WELCOME_MESSAGE` | see docs | `romm.env` |
-| Assets | `MAX_ASSET_UPLOAD_SIZE_BYTES`, `MAX_AUTOCLEANUP_LIMIT` | `536870912`/`100` | `romm.env` |
+| Assets & Save sync | `MAX_ASSET_UPLOAD_SIZE_BYTES`, `MAX_AUTOCLEANUP_LIMIT`, `MAX_SAVES_PER_SLOT`, `SNAPSHOT_RETENTION`, `SNAPSHOT_BRANCH_LIFETIME_DAYS` | `536870912`/`100`/`50`/`10`/`30` | `romm.env` |
 | Logging | `LOGLEVEL`, `FORCE_COLOR`, `NO_COLOR` | `INFO`/`false`/`false` | `romm.env` |
-| Web server | `WEB_SERVER_CONCURRENCY`, `WEB_SERVER_TIMEOUT`, `WEB_SERVER_KEEPALIVE`, `WEB_SERVER_MAX_REQUESTS`, `WEB_SERVER_MAX_REQUESTS_JITTER`, `WEB_SERVER_WORKER_CONNECTIONS`, `WEB_SERVER_GUNICORN_WAIT_SECONDS`, `IPV4_ONLY` | see docs | `romm.env` |
+| Web server | `WEB_SERVER_CONCURRENCY`, `WEB_SERVER_PRELOAD`, `WEB_SERVER_TIMEOUT`, `WEB_SERVER_KEEPALIVE`, `WEB_SERVER_MAX_REQUESTS`, `WEB_SERVER_MAX_REQUESTS_JITTER`, `WEB_SERVER_WORKER_CONNECTIONS`, `WEB_SERVER_GUNICORN_WAIT_SECONDS`, `FORWARDED_ALLOW_IPS`, `IPV4_ONLY` | `2`/`true`/`300`/`65`/`1000`/`100`/`1000`/`30`/private ranges/`false` | `romm.env` |
 | Proxy | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | — | `romm.env` |
 | Observability | `SENTRY_DSN` | — | `romm.env`/`romm.envFrom` |
 
@@ -457,11 +493,19 @@ romm:
                 label: PCSX2
 ```
 
-A complete example covering every section (`exclude`, `system`, `filesystem`, `scan`,
-`emulatorjs`, `streaming`) with inline comments explaining each key ships with this chart at
+A complete example covering every section (`exclude`, `system`, `filesystem`, `sorting`, `scan`,
+`emulatorjs`, `streaming`, `converto`) with inline comments explaining each key ships with this chart at
 [files/config.example.yml](files/config.example.yml) — copy from there instead of starting
 from scratch. The whole file is optional: any section or key you omit falls back to RomM's
 own default, so only include what you're actually overriding.
+
+> **RomM 5.5+ notes:**
+> - `emulatorjs.cache_limit` is deprecated in favor of `emulatorjs.cache.limit`.
+> - `config.yml` validation is strict: a settings block that expects a mapping (such as
+>   `emulatorjs.netplay` or `emulatorjs.cache`) will fail startup with exit code 3 if given a
+>   plain scalar (e.g. `netplay: true`).
+> - `sorting.articles` defaults to English (`the`, `a`, `an`) only; list non-English articles
+>   there if your library uses another language.
 
 ## API Keys Configuration
 
@@ -488,7 +532,7 @@ RomM integrates with several external services. Get API keys from:
 | Name | Description | Value |
 |------|-------------|-------|
 | `romm.image.repository` | RomM image repository | `docker.io/rommapp/romm` |
-| `romm.image.tag` | RomM image tag | `5.1.0` |
+| `romm.image.tag` | RomM image tag | `5.5.2` |
 | `romm.image.pullPolicy` | Image pull policy | `IfNotPresent` |
 | `romm.service.type` | Service type | `ClusterIP` |
 | `romm.service.port` | Service port | `8080` |
@@ -496,7 +540,9 @@ RomM integrates with several external services. Get API keys from:
 | `romm.ingress.className` | Ingress class name | `""` |
 | `romm.livenessProbe` | Liveness probe (TCP check on port 8080 by default) | see `values.yaml` |
 | `romm.readinessProbe` | Readiness probe (TCP check on port 8080 by default) | see `values.yaml` |
-| `romm.startupProbe` | Startup probe | `{}` (disabled) |
+| `romm.startupProbe` | Startup probe (TCP check on port 8080, 30 min window; set `null` to disable) | see `values.yaml` |
+| `romm.extraVolumes` | Extra volumes for the RomM pod (e.g. `/romm/sync`, SSH keys, `/run`) | `[]` |
+| `romm.extraVolumeMounts` | Extra volumeMounts for the RomM container | `[]` |
 | `serviceAccount.create` | Create a dedicated ServiceAccount | `false` |
 | `serviceAccount.name` | ServiceAccount name (auto-generated when empty and `create: true`) | `""` |
 | `securityContext` | Container securityContext | drops all capabilities, no privilege escalation |

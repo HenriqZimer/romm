@@ -29,7 +29,7 @@ helm repo update
 ### Install Chart
 
 ```bash
-helm install my-romm romm-helm-chart/romm --version 1.5.5
+helm install my-romm romm-helm-chart/romm --version 1.7.0
 ```
 
 For detailed installation instructions and configuration options, see the [chart README](chart/README.md).
